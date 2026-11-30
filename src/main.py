@@ -66,7 +66,7 @@ def main():
     new_session_section()
     library_section()
     save_state()
-    st.caption("Version du 24/11/2026 — 16h15")
+    st.caption("Version du 30/11/2026 — 18h30")
     # Espace en bas de page : le gros bouton fixe ne masque pas le contenu
     st.markdown('<div style="height: 180px"></div>', unsafe_allow_html=True)
 
@@ -1088,16 +1088,20 @@ def music_extras(track: defaultdict, track_idx: int, music):
 
 
 MUSIC_SETTINGS_KEY = MUSIC_PREFIX + "_reglages.json"
-BAR_CHOICES = [8, 16, 24, 32]
+BAR_ALL = "Toute la musique"
+BAR_CHOICES = [8, 16, 24, 32, BAR_ALL]
 
 
 @st.cache_data(show_spinner=False, max_entries=40)
 def detect_song_bpm(name: str, size: int, _data: bytes):
-    """Tempo propose pour une musique (None si non detecte). Calcule une seule fois par musique."""
+    """(tempo propose ou None, duree de la musique en secondes ou None). Calcule une seule fois par musique."""
     with tempfile.NamedTemporaryFile(suffix=splitext(name)[1] or ".mp3") as fh:
         fh.write(_data)
         fh.flush()
-        return video_editing.propose_song_bpm(video_editing.estimate_song_bpm(fh.name))
+        return (
+            video_editing.propose_song_bpm(video_editing.estimate_song_bpm(fh.name)),
+            video_editing.audio_length(fh.name),
+        )
 
 
 def load_music_settings(force: bool = False) -> dict:
@@ -1131,10 +1135,40 @@ def tempo_keys(track_idx: int):
 
 def recompute_duration(track_idx: int):
     """Duree = nombre de mesures x duree d'une mesure. Le BPM saisi est le DOUBLE du tempo du morceau :
-    une mesure (4 temps du morceau) = 8 images = 480 / BPM secondes."""
+    une mesure (4 temps du morceau) = 8 images = 480 / BPM secondes.
+    « Toute la musique » : autant de mesures entieres que la musique en contient."""
     bpm_key, dur_key, bars_key = tempo_keys(track_idx)
     try:
-        session_state[dur_key] = round(session_state[bars_key] * 480.0 / session_state[bpm_key], 1)
+        bpm = float(session_state[bpm_key])
+        bars = session_state[bars_key]
+        if bars == BAR_ALL:
+            length = session_state.get(f"music_len_{track_idx}")
+            if not length:
+                return
+            bars = max(1, int(length * bpm / 480.0 + 1e-3))
+        session_state[dur_key] = round(bars * 480.0 / bpm, 2)
+    except Exception:
+        pass
+
+
+def fit_exact_duration(track_idx: int):
+    """Bouton « Caler sur la duree exacte du morceau » : garde le nombre de mesures le plus proche, puis ajuste
+    legerement le tempo du montage pour que ce nombre de mesures dure EXACTEMENT comme la musique."""
+    bpm_key, dur_key, bars_key = tempo_keys(track_idx)
+    length = session_state.get(f"music_len_{track_idx}")
+    try:
+        old_bpm = float(session_state[bpm_key])
+        if not length or old_bpm <= 0:
+            return
+        bars = max(1, round(length * old_bpm / 480.0))
+        new_bpm = round(bars * 480.0 / length, 3)
+        session_state[bpm_key] = new_bpm
+        session_state[bars_key] = BAR_ALL
+        recompute_duration(track_idx)
+        session_state[f"tempo_hint_{track_idx}"] = (
+            f"Calé sur la durée exacte du morceau ({length:.2f} s) : {bars} mesures, tempo ajusté de "
+            f"{old_bpm:g} à {new_bpm:g} BPM (écart de {abs(new_bpm - old_bpm) / old_bpm * 100:.1f} %)."
+        )
     except Exception:
         pass
 
@@ -1145,22 +1179,30 @@ def propose_tempo(track: defaultdict, track_idx: int):
     music_id = getattr(f, "name", None)
     bpm_key, dur_key, bars_key = tempo_keys(track_idx)
     last_key = f"last_music_{track_idx}"
-    if not music_id or session_state.get(last_key) == music_id:
+    if not music_id:
+        return
+    # Duree et tempo de la musique : calcules une seule fois (en cache), meme apres un rechargement
+    song, length = None, None
+    if session_state.get(f"music_len_for_{track_idx}") != music_id or session_state.get(last_key) != music_id:
+        try:
+            data = bytes(f.getbuffer())
+            with st.spinner("Analyse de la musique (tempo, durée)…"):
+                song, length = detect_song_bpm(music_id, len(data), data)
+        except Exception:
+            song, length = None, None
+        session_state[f"music_len_{track_idx}"] = length
+        session_state[f"music_len_for_{track_idx}"] = music_id
+    if session_state.get(last_key) == music_id:
         return
     session_state[last_key] = music_id
     saved = load_music_settings().get(music_id)
     hint = ""
     if saved and saved.get("bpm"):
-        bpm, bars = float(saved["bpm"]), int(saved.get("mesures", 16))
+        bpm = float(saved["bpm"])
+        bars = saved.get("mesures", 16)
         hint = f"Réglages mémorisés pour cette musique : {bpm:g} BPM, {bars} mesures."
     else:
         bars, bpm = 16, None
-        try:
-            data = bytes(f.getbuffer())
-            with st.spinner("Recherche du tempo de la musique…"):
-                song = detect_song_bpm(music_id, len(data), data)
-        except Exception:
-            song = None
         if song:
             bpm = float(2 * song)
             hint = (f"Tempo détecté ≈ {song} BPM, proposé : {bpm:g} (le double). "
@@ -1172,7 +1214,7 @@ def propose_tempo(track: defaultdict, track_idx: int):
     session_state[bars_key] = bars
     if bpm:
         session_state[bpm_key] = bpm
-        session_state[dur_key] = round(bars * 480.0 / bpm, 1)
+        recompute_duration(track_idx)
     session_state[f"tempo_hint_{track_idx}"] = hint
 
 
@@ -1213,11 +1255,24 @@ def create_audio_track_inputs(track_idx: int, track: defaultdict):
     hint = session_state.get(f"tempo_hint_{track_idx}")
     if hint:
         st.caption(hint)
+    music_len = session_state.get(f"music_len_{track_idx}")
+    if music_len and track.get("file") is not None:
+        st.caption(
+            f"Durée de la musique : {music_len:.1f} s — durée de la vidéo : {track['duration']:g} s. "
+            "« Toute la musique » arrondit à un nombre entier de mesures ; le bouton ci-dessous ajuste "
+            "légèrement le tempo pour tomber pile sur la durée du morceau."
+        )
+        st.button(
+            "🎯 Caler sur la durée exacte du morceau",
+            key=f"fit_exact_{track_idx}",
+            on_click=fit_exact_duration,
+            args=(track_idx,),
+        )
     f = track.get("file")
     if f is not None and getattr(f, "name", None):
         if st.button("💾 Mémoriser ce tempo pour cette musique", key=f"save_tempo_{track_idx}"):
             try:
-                save_music_setting(f.name, float(track["bpm"]), int(session_state[bars_key]))
+                save_music_setting(f.name, float(track["bpm"]), session_state[bars_key])
                 st.toast("Tempo mémorisé pour cette musique ✓")
             except Exception as exc:
                 st.error(f"Impossible de mémoriser (droits Scaleway ?) : {type(exc).__name__}")
