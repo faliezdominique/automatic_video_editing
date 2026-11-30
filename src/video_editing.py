@@ -545,6 +545,17 @@ def estimate_song_bpm(path: str, max_seconds: int = 90):
     return best
 
 
+def audio_length(path):
+    """Duree d'un fichier audio en secondes (None si illisible)."""
+    try:
+        from moviepy import AudioFileClip
+
+        with AudioFileClip(path) as a:
+            return float(a.duration)
+    except Exception:
+        return None
+
+
 def propose_song_bpm(raw_bpm):
     """Ramene un tempo estime dans la plage 85-170 (un tempo a moitie ou double est la confusion
     la plus frequente) et l'arrondit. A verifier a l'oreille."""
@@ -628,7 +639,9 @@ def create_clip(
     audio = audio.with_duration(duration)
     fps = bpm / 60
     # Loop or trim image sequence to match duration
-    nb_frames = max(int(fps * duration), 1)
+    # Tolerance de 5 % d'image : une duree arrondie au centieme (ex. 29,99 au lieu de 30,00) ne fait pas
+    # perdre une image, ce qui garde la video a la longueur exacte du nombre de mesures.
+    nb_frames = max(int(fps * duration + 0.05), 1)
     # Le kaleidoscope 2x2 est calcule UNE fois par photo (et non a chaque image de la video) :
     # beaucoup plus rapide, resultat identique. Meme disposition qu'avant :
     #   [photo, rotation 270]
