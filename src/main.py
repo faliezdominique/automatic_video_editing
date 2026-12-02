@@ -3,7 +3,7 @@ import re
 import json
 import PIL
 import unicodedata
-from PIL import Image
+from PIL import Image, ImageOps
 import base64
 import zipfile
 import tempfile
@@ -66,7 +66,7 @@ def main():
     new_session_section()
     library_section()
     save_state()
-    st.caption("Version du 02/12/2026 — 21h00")
+    st.caption("Version du 02/12/2026 — 21h30")
     # Espace en bas de page : le gros bouton fixe ne masque pas le contenu
     st.markdown('<div style="height: 180px"></div>', unsafe_allow_html=True)
 
@@ -404,6 +404,28 @@ def mk_track_dict() -> defaultdict:
             bpm=DEFAULT_BPM,
             duration=DEFAULT_DURATION
         )
+
+
+try:  # photos HEIC de l'iPad : lues si la bibliotheque est installee (facultatif)
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
+
+def normalize_photo(data: bytes):
+    """Photo envoyee depuis l'appareil : remise a l'endroit (orientation EXIF de l'iPad), en JPEG.
+    Retourne les octets du JPEG, ou None si l'image est vide ou illisible."""
+    if not data:
+        return None
+    try:
+        with Image.open(BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            out = BytesIO()
+            im.save(out, format="JPEG", quality=95)
+            return out.getvalue()
+    except Exception:
+        return None
 
 
 def is_valid_image(data: bytes) -> bool:
@@ -1339,6 +1361,7 @@ def photo_section():
                 st.caption(f"Taille de la dernière photo : {last.size[0]} × {last.size[1]} pixels ({last.size[0] * last.size[1] / 1e6:.1f} Mpx)")
         except Exception:
             pass
+    tablet_camera_uploader()
     if nb_all:
         photos_download_block()
     with st.expander("Envoyer des photos depuis cet appareil"):
@@ -1647,10 +1670,67 @@ def picture_from_camera():
         st.rerun()
 
 
+TABLET_CAM_LABEL = "📷 Appareil photo de la tablette (qualité maximale)"
+TABLET_CAM_JS = """
+<script>
+(function () {
+  var W = window.parent;
+  W.__kaleidoCamFacing = "__FACING__";
+  if (W.__kaleidoCapturePatched) return;
+  W.__kaleidoCapturePatched = true;
+  W.setInterval(function () {
+    W.document.querySelectorAll('div[data-testid="stFileUploader"]').forEach(function (w) {
+      if (w.textContent.indexOf('Appareil photo de la tablette') < 0) return;
+      var inp = w.querySelector('input[type=file]');
+      if (!inp) return;
+      inp.setAttribute('accept', 'image/*');
+      inp.setAttribute('capture', W.__kaleidoCamFacing);
+      inp.removeAttribute('multiple');
+    });
+  }, 500);
+})();
+</script>
+"""
+
+
+def tablet_camera_uploader():
+    """Ouvre directement l'appareil photo de la tablette (photo pleine qualite) et recupere la photo :
+    pas de passage par la photothèque. Safari ne permet pas plus automatique que cela."""
+    facing = "user" if session_state.get("cam_facing") == "Selfie (avant)" else "environment"
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stFileUploader"]:has(input[capture]) section { padding: 1.1rem; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    shot = st.file_uploader(
+        TABLET_CAM_LABEL,
+        type=["jpg", "jpeg", "png"],
+        accept_multiple_files=False,
+        key=f"tablet_cam_{session_state.session_key}",
+    )
+    html(TABLET_CAM_JS.replace("__FACING__", facing), height=0)
+    if shot is not None:
+        data = normalize_photo(shot.getvalue())
+        if data:
+            image_path = next_photo_path("tablet")
+            with open(image_path, "wb") as f:
+                f.write(data)
+            session_state.image_paths.append(image_path)
+            session_state.photo_added = True
+        else:
+            session_state.photo_failed = True
+        session_state.session_key += 1
+        st.rerun()
+
+
 def images_uploader():
     # Add image uploader to upload multiple images
     uploaded_images = st.file_uploader(
         "Upload image(s)",
+        type=["jpg", "jpeg", "png"],
         accept_multiple_files=True,
         key=f"uploaded_images_{session_state.session_key}",
         label_visibility="visible",
@@ -1658,8 +1738,8 @@ def images_uploader():
     if uploaded_images:
         refused = 0
         for uploaded_img in uploaded_images:
-            data = uploaded_img.getvalue()
-            if not is_valid_image(data):
+            data = normalize_photo(uploaded_img.getvalue())
+            if not data:
                 refused += 1
                 continue
             image_path = next_photo_path("uploaded")
