@@ -66,7 +66,7 @@ def main():
     new_session_section()
     library_section()
     save_state()
-    st.caption("Version du 30/11/2026 — 18h30")
+    st.caption("Version du 02/12/2026 — 21h00")
     # Espace en bas de page : le gros bouton fixe ne masque pas le contenu
     st.markdown('<div style="height: 180px"></div>', unsafe_allow_html=True)
 
@@ -95,12 +95,22 @@ class PersistentDir:
             pass
 
 
+# Taille de la video (cote du carre, en pixels). Le carre fait 2 x la photo : sans limite, une photo de 1932 px
+# donnait 3864 px, que beaucoup de telephones ne lisent pas bien et qu'Instagram recompresse fortement.
+VIDEO_SIZES = {
+    "1080 px — léger (téléphone, Instagram)": 1080,
+    "1440 px — conseillé": 1440,
+    "2160 px — très haute (écran de télé)": 2160,
+    "Taille maximale (peut être illisible sur téléphone)": 0,
+}
+DEFAULT_VIDEO_SIZE = "1440 px — conseillé"
+
 # Reglages retrouves apres une coupure : cle du widget -> liste de choix possibles (None = valeur libre)
 SETTINGS_PLAIN = [
     "auto_enhance_cb", "brightness_slider", "contrast_slider", "temperature_slider", "tint_slider",
     "sat_min_slider", "mute_checkbox", "fullscreen_cam", "cam_zoom_front", "cam_zoom_rear",
     "look_strength", "shadows_slider", "skin_slider", "reverse_cb", "multiply_cb",
-    "exposure_slider", "sharp_amount", "sharp_radius", "sharp_detail", "sharp_masking",
+    "exposure_slider", "sharp_amount", "sharp_radius", "sharp_detail", "sharp_masking", "cam_hires",
     1, 2,  # BPM et duree de la musique (voir tempo_keys)
     "last_music_0", "tempo_hint_0",
 ]
@@ -112,6 +122,7 @@ SETTINGS_CHOICES_STATIC = {
     "spin_back_radio_2": lambda: ["Aucune", "Pendant le ×16"],
     "spin_back_radio_3": lambda: ["Aucune", "Pendant la redescente ×16", "Pendant le pic ×64"],
     "bars_0": lambda: list(BAR_CHOICES),
+    "video_size_select": lambda: list(VIDEO_SIZES),
 }
 SETTINGS_CHOICES_DYNAMIC = ["music_choice", "overlay_select", "look_select"]
 
@@ -528,6 +539,22 @@ def settings_section():
 
         # Option : couper le son de la video (le rythme et la duree restent cales sur l'audio)
         session_state.mute_video = st.checkbox("Couper le son de la vidéo", value=False, key="mute_checkbox")
+        st.checkbox(
+            "📷 Caméra haute résolution (essai)",
+            value=False,
+            key="cam_hires",
+            help="Demande à la tablette une image plus grande. À tester : la taille réelle des photos s'affiche "
+                 "sous le compteur. Prend effet à la photo suivante.",
+        )
+        if session_state.get("video_size_select") not in VIDEO_SIZES:
+            session_state["video_size_select"] = DEFAULT_VIDEO_SIZE
+        st.selectbox(
+            "Taille de la vidéo",
+            list(VIDEO_SIZES),
+            key="video_size_select",
+            help="Plus grand = plus lourd et plus lent à fabriquer. 1440 px est net sur un téléphone, une tablette "
+                 "et un écran d'ordinateur ; Instagram réduit de toute façon à 1080 px.",
+        )
         session_state.save_photos = st.checkbox(
             "💾 Sauvegarder aussi les photos sur Scaleway (en privé : un zip vidéos + photos par vidéo)",
             value=False,
@@ -1302,6 +1329,13 @@ def photo_section():
     if nb_all:
         try:
             with Image.open(session_state.image_paths[-1]) as last:
+                lw, lh = last.size
+            st.caption(f"Dernière photo : {lw} × {lh} px (la vidéo utilise le carré central de {min(lw, lh)} px).")
+        except Exception:
+            pass
+    if nb_all:
+        try:
+            with Image.open(session_state.image_paths[-1]) as last:
                 st.caption(f"Taille de la dernière photo : {last.size[0]} × {last.size[1]} pixels ({last.size[0] * last.size[1] / 1e6:.1f} Mpx)")
         except Exception:
             pass
@@ -1443,6 +1477,33 @@ REAR_CAMERA_JS = """
 """
 
 
+# Essai « camera haute resolution » : on demande au navigateur une image plus grande que sa valeur par defaut.
+# (Safari choisit lui-meme la resolution la plus proche : le resultat se lit sous les photos.)
+HIRES_CAMERA_JS = """
+<script>
+(function () {
+  var W = window.parent;
+  W.__kaleidoHires = __HIRES__;
+  if (W.__kaleidoHiresPatched) return;
+  var md = W.navigator && W.navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+  var orig = md.getUserMedia.bind(md);
+  md.getUserMedia = function (c) {
+    try {
+      if (W.__kaleidoHires && c && c.video) {
+        if (c.video === true) c.video = {};
+        c.video.width = { ideal: 3840 };
+        c.video.height = { ideal: 2160 };
+      }
+    } catch (e) {}
+    return orig(c);
+  };
+  W.__kaleidoHiresPatched = true;
+})();
+</script>
+"""
+
+
 def reset_photos():
     """
     Valide la video en cours (elle part dans l'historique) et repart a zero :
@@ -1555,6 +1616,7 @@ def picture_from_camera():
     )
     rear = session_state.get("cam_facing") == "Arrière"
     html(REAR_CAMERA_JS.replace("__REAR__", "true" if rear else "false"), height=0)
+    html(HIRES_CAMERA_JS.replace("__HIRES__", "true" if session_state.get("cam_hires", False) else "false"), height=0)
     if rear:
         # Bouton grise pendant la bascule vers la camera arriere (evite une photo de la camera avant)
         st.markdown(
@@ -2024,6 +2086,7 @@ def create_new_clips():
             multiply=(session_state.get("multiply_max", 16) if session_state.get("multiply_video", False) else 0),
             overlay_bytes=session_state.get("overlay_bytes"),
             spin_back=session_state.get("spin_back", ""),
+            max_side=VIDEO_SIZES.get(session_state.get("video_size_select"), 1440),
             filter_name=session_state.filter_name,
             keep_colors=session_state.keep_colors,
             sat_min=session_state.sat_min,
@@ -2099,6 +2162,7 @@ def create_clip(
     multiply: int = 0,
     overlay_bytes: bytes = None,
     spin_back: str = "",
+    max_side: int = 0,
 ) -> tuple[str, float]:
     """
     ### Description:
@@ -2152,6 +2216,7 @@ def create_clip(
             multiply=multiply,
             overlay_path=overlay_path,
             spin_back=spin_back,
+            max_side=max_side,
         )
         return video_filename, track["duration"]
 
