@@ -624,6 +624,8 @@ def create_clip(
     multiply: int = 0,
     overlay_path: str = None,
     spin_back: str = "",
+    max_side: int = 0,
+    crf: int = 18,
 ):
     center_crop_to_square(image_paths)
     # Reglages et filtre appliques sur des copies (les photos d'origine restent intactes)
@@ -649,7 +651,13 @@ def create_clip(
     tiles = []
     for path in image_paths:
         with Image.open(path) as im:
-            a = np.array(im.convert("RGB"))
+            im = im.convert("RGB")
+            # Taille de la video : le carre final fait 2 x la photo. Au-dela de max_side, on reduit la photo
+            # UNE fois (Lanczos, net) : fichier lisible partout et rendu bien plus rapide.
+            if max_side and im.size[0] > max_side // 2:
+                half = (max_side // 2) // 2 * 2
+                im = im.resize((half, half), Image.LANCZOS)
+            a = np.array(im)
         tiles.append(make_tile(a))
     # Demultiplication progressive : la video demarre en x4 (la photo 4 fois dans le carre, comme
     # d'habitude) puis le kaleidoscope est lui-meme repete : x16, puis x64 si demande, et on revient en x4.
@@ -749,6 +757,7 @@ def create_clip(
             codec="libx264",
             preset="veryfast",
             audio=False,
+            ffmpeg_params=["-crf", str(crf), "-movflags", "+faststart"],
             write_logfile=False,
         )
     else:
@@ -760,6 +769,7 @@ def create_clip(
             audio_codec="aac",
             temp_audiofile="temp-audio.m4a",
             remove_temp=True,
+            ffmpeg_params=["-crf", str(crf), "-movflags", "+faststart"],
             write_logfile=False,
         )
     return output_path
